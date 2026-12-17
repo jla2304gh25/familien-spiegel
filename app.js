@@ -1,6 +1,6 @@
 /* Familien-Spiegel – Prototyp (Arbeitstitel)
    Ein gemeinsamer Bildschirm (Fernseher/Laptop) ist der "Host".
-   Alle anderen treten per QR-Code mit dem Handy bei (Peer-to-Peer über PeerJS). */
+   Alle anderen treten per QR-Code mit dem Handy bei (verschlüsselte Nachrichten über einen öffentlichen MQTT-Vermittler). */
 (function () {
   "use strict";
 
@@ -125,9 +125,38 @@
   const params = new URLSearchParams(location.search);
   const roomParam = (params.get("room") || "").toUpperCase().replace(/[^A-Z]/g, "");
   let lang = guessLang();
-  // Nur für Tests: eigener PeerJS-Server auf localhost (?ps=9000)
-  const testPort = Number(params.get("ps")) || 0;
-  const peerOpts = () => testPort ? { debug: 1, host: "localhost", port: testPort, path: "/", secure: false } : { debug: 1 };
+  // ---- Netzwerk: verschlüsselte Nachrichten über einen öffentlichen MQTT-Vermittler ----
+  // Nur für Tests: eigener Vermittler auf localhost (?mb=ws://localhost:1884)
+  const testBroker = /^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/.test(params.get("mb") || "") ? params.get("mb") : "";
+  const BROKERS = testBroker ? [testBroker] : ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081"];
+  const keyParam = (params.get("k") || "").replace(/[^a-z0-9]/g, "");
+  const brokerParam = Math.min(BROKERS.length - 1, Math.max(0, Number(params.get("b")) || 0));
+  const te = new TextEncoder(), td = new TextDecoder();
+  const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
+  async function makeNet(room, k) {
+    const raw = await crypto.subtle.digest("SHA-256", te.encode("fs26-key:" + room + ":" + k));
+    const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+    const topic = "fs26/" + hex(await crypto.subtle.digest("SHA-256", te.encode("fs26-topic:" + room + ":" + k))).slice(0, 24);
+    let q = Promise.resolve();
+    return {
+      topic,
+      enc: obj => (q = q.then(async () => {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, te.encode(JSON.stringify(obj))));
+        const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
+      })),
+      dec: async buf => {
+        try {
+          const u = new Uint8Array(buf);
+          const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: u.slice(0, 12) }, key, u.slice(12));
+          return JSON.parse(td.decode(pt));
+        } catch (e) { return null; }
+      },
+    };
+  }
+  function brokerConnect(url) {
+    return mqtt.connect(url, { clientId: "fs26_" + uid() + uid(), clean: true, reconnectPeriod: 2500, connectTimeout: 8000, keepalive: 30 });
+  }
 
   function langSwitch(onChange) {
     return el("div", { class: "lang row" },
@@ -139,10 +168,11 @@
   //                               HOST
   // =====================================================================
   const H = {
-    peer: null, code: null, local: false, peerError: false,
+    client: null, net: null, k: null, b: 0, netOk: false, code: null, local: false, peerError: false,
     players: {},            // cid -> {name, gen, lang, online}
     order: [],              // cids in join order
-    conns: {},              // cid -> DataConnection
+    seen: {},               // cid -> letzte Nachricht (ms)
+    seq: 0,
     settings: { length: "medium", packs: { 1: true, 2: true, 3: true } },
     phase: "lobby",         // lobby | card | consent | consentResult | end
     deck: [], idx: 0, turn: 0, card: null, deeper: null,
@@ -157,43 +187,53 @@
     renderHost();
   }
 
-  function newPeerHost() {
+  async function newPeerHost() {
     const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
     H.code = Array.from({ length: 4 }, () => pick(letters.split(""))).join("");
-    if (typeof Peer === "undefined") { H.peerError = true; renderHost(); return; }
-    const peer = new Peer(PEER_PREFIX + H.code, peerOpts());
-    H.peer = peer;
-    peer.on("open", () => { H.peerError = false; renderHost(); });
-    peer.on("error", err => {
-      if (err && err.type === "unavailable-id") { peer.destroy(); newPeerHost(); return; }
-      if (err && (err.type === "network" || err.type === "server-error" || err.type === "socket-error" || err.type === "browser-incompatible")) { H.peerError = true; renderHost(); }
-      console.warn("peer error", err && err.type, err);
+    H.k = Array.from(crypto.getRandomValues(new Uint8Array(8)), x => "abcdefghjkmnpqrstuvwxyz23456789"[x % 31]).join("");
+    if (typeof mqtt === "undefined" || !window.crypto || !crypto.subtle) { H.peerError = true; renderHost(); return; }
+    H.net = await makeNet(H.code, H.k);
+    hostBroker(0);
+    setInterval(() => {
+      let changed = false; const now = Date.now();
+      for (const cid of H.order) { const p = H.players[cid]; if (p && p.online && now - (H.seen[cid] || 0) > 25000) { p.online = false; changed = true; } }
+      if (changed) { renderHost(); broadcast(); }
+    }, 5000);
+  }
+  function hostBroker(i) {
+    if (H.client) { try { H.client.end(true); } catch (e) { } }
+    H.b = i; H.netOk = false; renderHost();
+    const client = brokerConnect(BROKERS[i]); H.client = client;
+    const fail = setTimeout(() => {
+      if (H.netOk || H.client !== client) return;
+      if (i + 1 < BROKERS.length) hostBroker(i + 1); else { H.peerError = true; renderHost(); }
+    }, 9000);
+    client.on("connect", () => {
+      clearTimeout(fail);
+      client.subscribe(H.net.topic + "/h", { qos: 1 });
+      if (!H.netOk) { H.netOk = true; H.peerError = false; renderHost(); }
+      broadcast();
     });
-    peer.on("disconnected", () => { setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1500); });
-    peer.on("connection", conn => {
-      conn.on("data", msg => onHostMsg(conn, msg));
-      conn.on("close", () => {
-        for (const cid in H.conns) if (H.conns[cid] === conn) { delete H.conns[cid]; if (H.players[cid]) H.players[cid].online = false; }
-        renderHost();
-      });
-    });
+    client.on("message", async (topic, payload) => { const m = await H.net.dec(payload); if (m) onHostMsg(m); });
   }
 
   function joinUrl() {
     const base = location.href.split("?")[0].split("#")[0];
-    return base + "?room=" + H.code + (testPort ? "&ps=" + testPort : "");
+    return base + "?room=" + H.code + "&k=" + H.k + (H.b ? "&b=" + H.b : "") + (testBroker ? "&mb=" + encodeURIComponent(testBroker) : "");
   }
 
-  function onHostMsg(conn, msg) {
+  function onHostMsg(msg) {
     if (!msg || typeof msg !== "object") return;
     const cid = String(msg.cid || "").slice(0, 20);
     if (!cid) return;
+    H.seen[cid] = Date.now();
+    if (H.players[cid] && !H.players[cid].online && msg.t !== "hello") { H.players[cid].online = true; sendState(cid); renderHost(); }
+    if (msg.t === "ping") { if (!H.players[cid]) sendState(cid); return; }
     if (msg.t === "hello") {
       const name = String(msg.name || "").trim().slice(0, 24) || "?";
       const gen = GENS.includes(msg.gen) ? msg.gen : "eltern";
       const isNew = !H.players[cid];
       H.players[cid] = { name, gen, lang: msg.lang === "en" ? "en" : "de", online: true };
-      H.conns[cid] = conn;
       if (isNew) H.order.push(cid);
       sendState(cid);
       renderHost(); return;
@@ -345,9 +385,11 @@
     };
   }
   function sendState(cid) {
-    const c = H.conns[cid]; if (c && c.open) { try { c.send({ t: "state", s: publicState() }); } catch (e) { } }
+    if (!H.client || !H.net || H.local) return;
+    const msg = { t: "state", seq: ++H.seq, s: publicState() };
+    H.net.enc(msg).then(buf => { try { H.client.publish(H.net.topic + "/c/" + cid, buf, { qos: 1 }); } catch (e) { } });
   }
-  function broadcast() { for (const cid in H.conns) sendState(cid); }
+  function broadcast() { for (const cid of H.order) if (H.players[cid] && H.players[cid].online) sendState(cid); }
 
   function renderHost() {
     const tvLang = lang;
@@ -452,7 +494,7 @@
     const left = el("div");
     left.append(el("h1", null, L.title), el("p", { class: "sub" }, L.tagline));
     if (H.peerError && !H.local) left.append(el("div", { class: "err" }, L.peerErr,
-      el("div", { style: "margin-top:8px" }, el("button", { class: "sec", onclick: () => { H.local = true; if (H.peer) H.peer.destroy(); renderHost(); } }, L.startLocal))));
+      el("div", { style: "margin-top:8px" }, el("button", { class: "sec", onclick: () => { H.local = true; if (H.client) H.client.end(true); renderHost(); } }, L.startLocal))));
     // Mitspieler
     const pl = el("div", { class: "card" }, el("h2", null, L.players));
     if (!H.order.length) pl.append(el("p", { class: "hint" }, L.noPlayers));
@@ -498,36 +540,48 @@
   const P = {
     cid: store("fs_cid") || (() => { const c = uid(); store("fs_cid", c); return c; })(),
     name: store("fs_name") || "", gen: store("fs_gen") || "", joined: false,
-    peer: null, conn: null, state: null, status: "form", myAnswerFor: null, draft: "", retry: 0,
+    client: null, net: null, state: null, status: "form", myAnswerFor: null, draft: "", seq: 0, connected: false, since: 0,
   };
 
   function startPlayer() { renderPlayer(); if (P.name && P.gen && store("fs_room") === roomParam) connectPlayer(); }
 
-  function connectPlayer() {
-    P.status = "connecting"; renderPlayer();
-    if (typeof Peer === "undefined") { P.status = "notfound"; renderPlayer(); return; }
-    if (P.peer && !P.peer.destroyed) P.peer.destroy();
-    const peer = new Peer(peerOpts()); P.peer = peer;
-    peer.on("open", () => {
-      const conn = peer.connect(PEER_PREFIX + roomParam, { reliable: true }); P.conn = conn;
-      conn.on("open", () => { P.retry = 0; P.status = "in"; store("fs_room", roomParam); hello(); keepAwake(); renderPlayer(); });
-      conn.on("data", msg => { if (msg && msg.t === "state") { P.state = msg.s; renderPlayer(); } });
-      conn.on("close", () => { P.status = "lost"; renderPlayer(); scheduleRetry(); });
+  async function connectPlayer() {
+    P.status = "connecting"; P.since = Date.now(); renderPlayer();
+    if (typeof mqtt === "undefined" || !window.crypto || !crypto.subtle || !keyParam) { P.status = "notfound"; renderPlayer(); return; }
+    if (!P.net) P.net = await makeNet(roomParam, keyParam);
+    if (P.client) { try { P.client.end(true); } catch (e) { } }
+    const client = brokerConnect(BROKERS[brokerParam]); P.client = client;
+    client.on("connect", () => { P.connected = true; client.subscribe(P.net.topic + "/c/" + P.cid, { qos: 1 }, () => hello()); });
+    client.on("close", () => { if (P.connected) { P.connected = false; if (P.status === "in") { P.status = "lost"; renderPlayer(); } } });
+    client.on("message", async (topic, payload) => {
+      const m = await P.net.dec(payload);
+      if (!m || m.t !== "state" || !m.s) return;
+      if (m.seq && m.seq < P.seq && m.seq > P.seq - 100000) return;
+      P.seq = m.seq || 0;
+      const first = P.status !== "in";
+      P.state = m.s; P.status = "in"; P.lastState = Date.now();
+      if (first) { store("fs_room", roomParam); keepAwake(); }
+      renderPlayer();
     });
-    peer.on("error", err => {
-      if (err && err.type === "peer-unavailable") { P.status = P.retry > 2 ? "notfound" : "lost"; renderPlayer(); scheduleRetry(); return; }
-      P.status = "lost"; renderPlayer(); scheduleRetry();
-    });
+    if (!P._tick) P._tick = setInterval(() => {
+      if (!P.client) return;
+      if (P.status === "in") { send({ t: "ping" }); return; }
+      hello();
+      if ((P.status === "connecting" || P.status === "lost") && Date.now() - P.since > 20000) { P.status = "notfound"; renderPlayer(); }
+    }, 4000);
   }
-  function scheduleRetry() { P.retry++; clearTimeout(P._t); P._t = setTimeout(connectPlayer, Math.min(10000, 1500 * P.retry)); }
-  function send(m) { if (P.conn && P.conn.open) { try { P.conn.send({ ...m, cid: P.cid }); } catch (e) { } } }
+  function send(m) {
+    if (!P.client || !P.net || !P.client.connected) return;
+    P.net.enc({ ...m, cid: P.cid }).then(buf => { try { P.client.publish(P.net.topic + "/h", buf, { qos: 1 }); } catch (e) { } });
+  }
   function hello() { send({ t: "hello", name: P.name, gen: P.gen, lang }); }
   let wakeLock = null;
   async function keepAwake() { try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); } } catch (e) { } }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !roomParam) return;
     keepAwake();
-    if (P.status === "lost" || (P.conn && !P.conn.open && P.status === "in")) connectPlayer();
+    if (P.client && !P.client.connected) { try { P.client.reconnect(); } catch (e) { } }
+    if (P.status === "in") send({ t: "ping" }); else if (P.client) hello();
   });
 
   function renderPlayer() {
@@ -548,7 +602,7 @@
       $app.append(box); return;
     }
     if (P.status === "connecting") { $app.append(el("div", { class: "card center" }, el("p", null, L.connecting))); return; }
-    if (P.status === "notfound") { $app.append(el("div", { class: "card center" }, el("p", null, L.notFound), el("button", { onclick: connectPlayer }, "↻"))); return; }
+    if (P.status === "notfound") { $app.append(el("div", { class: "card center" }, el("p", null, L.notFound), el("button", { onclick: () => { P.since = Date.now(); P.status = "connecting"; renderPlayer(); if (P.client) { hello(); } else connectPlayer(); } }, "↻"))); return; }
     if (P.status === "lost") { $app.append(el("div", { class: "card center" }, el("p", null, L.lost))); }
 
     const s = P.state;
