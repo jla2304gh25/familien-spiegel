@@ -118,3 +118,20 @@ window.DECOYS = {
   de:["Geld","Politik","Wer wie viel im Haushalt hilft","Alte Geschichten aus der Kindheit","Erbschaft","Beruf und Zukunftspläne","Wer wen öfter besucht"],
   en:["Money","Politics","Who helps how much at home","Old stories from childhood","Inheritance","Jobs and future plans","Who visits whom more often"]
 };
+
+// Erinnerungsrunden: eine liebe Person, die nicht mehr da ist, spielt mit. [Name] = ihr Name.
+// tone "light" = heiter-erinnernd, "warm" = berührend (höchstens eine pro Spiel, gegen Ende)
+window.MEMORY_QS = [
+  {id:"M01",tone:"light",de:"Was hätte [Name] zu diesem Festessen gesagt?",en:"What would [Name] have said about this festive meal?"},
+  {id:"M02",tone:"light",de:"Welchen typischen Spruch hätte [Name] heute Abend gebracht?",en:"What typical saying would [Name] have come out with tonight?"},
+  {id:"M03",tone:"light",de:"Was hätte sich [Name] dieses Jahr unbedingt zu Weihnachten gewünscht?",en:"What would [Name] have absolutely wanted for Christmas this year?"},
+  {id:"M04",tone:"light",de:"Worüber hätte sich [Name] an unserem Fest heute am meisten amüsiert?",en:"What would [Name] have found funniest about our celebration today?"},
+  {id:"M05",tone:"light",de:"Welches Lied hätte [Name] heute angestimmt, ob wir wollten oder nicht?",en:"Which song would [Name] have started singing today, whether we liked it or not?"},
+  {id:"M06",tone:"light",de:"Was hätte [Name] dazu gesagt, dass wir heute mit Handys am Tisch spielen?",en:"What would [Name] have said about us playing with phones at the table today?"},
+  {id:"M07",tone:"light",de:"Welche Geschichte von früher hätte [Name] heute zum hundertsten Mal erzählt?",en:"Which old story would [Name] have told for the hundredth time today?"},
+  {id:"M08",tone:"light",de:"Was hätte [Name] vom Festessen auf keinen Fall angerührt?",en:"What on the festive table would [Name] never have touched?"},
+  {id:"M09",tone:"warm",de:"Was würde [Name] uns heute wünschen?",en:"What would [Name] wish for us today?"},
+  {id:"M10",tone:"warm",de:"Worauf wäre [Name] bei uns heute besonders stolz?",en:"What would [Name] be especially proud of in us today?"},
+  {id:"M11",tone:"warm",de:"Welchen Rat hätte [Name] uns fürs neue Jahr mitgegeben?",en:"What advice would [Name] have given us for the new year?"},
+  {id:"M12",tone:"warm",de:"Was hat uns [Name] mitgegeben, das wir heute noch weitertragen?",en:"What did [Name] pass on to us that we still carry today?"}
+];

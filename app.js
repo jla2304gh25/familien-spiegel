@@ -60,6 +60,15 @@
       reviewTitle: "Unser Familien-Rückblick", reviewPrint: "Drucken oder als PDF speichern", reviewSave: "Als Datei speichern",
       reviewLast: "Letzten Rückblick ansehen", reviewEmpty: "Noch keine Antworten gesammelt.", back: "Zurück",
       reviewWishes: "Eure Wünsche fürs neue Jahr", reviewPoll: "Umfrage",
+      memTitle: "🕯️ In Erinnerung", memHint: "Ein lieber Mensch, der nicht mehr da ist, kann mitspielen. Ab und zu antworten alle an seiner Stelle.",
+      memName: "Name, z. B. Opa Heinz", memBadge: "🕯️ In Erinnerung",
+      memWho: n => `Alle antworten als ${n}`, memAnsHint: n => `Schreib, was ${n} gesagt hätte.`,
+      memTv: n => `Jeder schreibt, was ${n} gesagt hätte.`,
+      memVoteTitle: n => `Welche Antwort klingt am meisten nach ${n}?`,
+      memVoteTv: n => `Stimmt am Handy ab: Welche Antwort klingt am meisten nach ${n}?`,
+      memTop: (n, by) => `✨ Klingt am meisten nach ${n}` + (by ? ` (geschrieben von ${by})` : ""),
+      memShow: "Ergebnis zeigen", memLocal: n => `Erzählt reihum, was ${n} gesagt hätte.`,
+      memReview: n => `In Erinnerung an ${n}`, voted: "✓ Abgestimmt. Warte auf die anderen.",
     },
     en: {
       title: "Family Mirror", tagline: "The game where everyone steps into someone else's shoes.",
@@ -115,6 +124,15 @@
       reviewTitle: "Our family review", reviewPrint: "Print or save as PDF", reviewSave: "Save as file",
       reviewLast: "View last review", reviewEmpty: "No answers collected yet.", back: "Back",
       reviewWishes: "Your wishes for the new year", reviewPoll: "Poll",
+      memTitle: "🕯️ In memory", memHint: "A loved one who is no longer with us can join in. Now and then, everyone answers in their place.",
+      memName: "Name, e.g. Grandpa Henry", memBadge: "🕯️ In memory",
+      memWho: n => `Everyone answers as ${n}`, memAnsHint: n => `Write what ${n} would have said.`,
+      memTv: n => `Everyone writes what ${n} would have said.`,
+      memVoteTitle: n => `Which answer sounds most like ${n}?`,
+      memVoteTv: n => `Vote on your phone: which answer sounds most like ${n}?`,
+      memTop: (n, by) => `✨ Sounds most like ${n}` + (by ? ` (written by ${by})` : ""),
+      memShow: "Show result", memLocal: n => `Take turns saying what ${n} would have said.`,
+      memReview: n => `In memory of ${n}`, voted: "✓ Voted. Waiting for the others.",
     },
   };
   const GENS = ["kind", "eltern", "grosseltern"];
@@ -210,6 +228,8 @@
     answers: {}, revealed: false,
     priv: null,             // geheime Zuordnung Antwort -> Spieler (wird nie verschickt)
     log: [],                // für den Rückblick
+    memorials: [],          // Namen der Personen in Erinnerung
+    mvotes: {},             // Abstimmung in Erinnerungsrunden
   };
 
   function startHost(local) {
@@ -276,14 +296,22 @@
       const k = H.card.kind;
       let v = msg.v;
       if (k === "anon") v = String(v || "").trim().slice(0, 200);
-      else if (k === "mirror" || k === "group") v = v === null ? null : (String(v || "").trim().slice(0, 200) || null);
+      else if (k === "mirror" || k === "group" || k === "memory") v = v === null ? null : (String(v || "").trim().slice(0, 200) || null);
       else if (k === "vote") v = v === "yes" ? "yes" : "no";
       else if (k === "poll") { v = Number(v); if (!(v >= 0 && v < 4)) return; }
       else return;
       if (k === "anon" && !v) return;
       H.answers[cid] = v;
       broadcast(); renderHost();
-      if (["mirror", "group", "anon", "poll", "vote"].includes(k) && onlineCids().every(c => c in H.answers)) setTimeout(() => { if (H.card && !H.revealed && H.card.kind === k) hostReveal(); }, 900);
+      if (["mirror", "group", "anon", "poll", "vote", "memory"].includes(k) && onlineCids().every(c => c in H.answers)) setTimeout(() => { if (H.card && !H.revealed && H.card.kind === k) hostReveal(); }, 900);
+      return;
+    }
+    if (msg.t === "mvote" && H.card && H.card.kind === "memory" && H.revealed && !H.card.voted && !(cid in H.mvotes)) {
+      const i = Number(msg.v);
+      if (!(i >= 0 && i < H.priv.list.length) || H.priv.list[i].cid === cid) return;
+      H.mvotes[cid] = i;
+      broadcast(); renderHost();
+      if (onlineCids().every(c => c in H.mvotes || !H.priv.list.some((x, j) => x.cid !== c))) finishMemVote();
       return;
     }
     if (msg.t === "pick" && H.card && H.card.kind === "mirror" && H.revealed && H.card.targetCid === cid && H.card.picked == null) {
@@ -346,6 +374,19 @@
       const pos = Math.round(((i + 1) * lightLen) / (polls.length + 1)) + i;
       deck.splice(Math.min(deck.length, Math.max(1, pos)), 0, p);
     });
+    if (H.memorials.length && window.MEMORY_QS) {
+      const nLight = { short: 1, medium: 1, long: 2 }[H.settings.length];
+      const nWarm = { short: 0, medium: 1, long: 1 }[H.settings.length];
+      const light = shuffle(window.MEMORY_QS.filter(q => q.tone === "light")).slice(0, nLight);
+      const warm = shuffle(window.MEMORY_QS.filter(q => q.tone === "warm")).slice(0, nWarm);
+      let mi = 0;
+      const withName = q => ({ ...q, type: "memory", stage: 1, memName: H.memorials[mi++ % H.memorials.length] });
+      light.forEach((q, i) => {
+        const pos = Math.round(((i + 1) * deck.length) / (light.length + 1.5));
+        deck.splice(Math.max(1, pos), 0, withName(q));
+      });
+      warm.forEach(q => deck.push(withName(q)));
+    }
     deck.push({ ...window.CLOSING, closing: true });
     return deck;
   }
@@ -382,7 +423,11 @@
   function makeCard(q) {
     const cids = onlineCids();
     const card = { id: q.id, kind: q.type, stage: q.stage, closing: !!q.closing, text: { de: q.de, en: q.en } };
-    if (!H.local && (q.type === "role" || q.type === "person")) {
+    if (q.type === "memory") {
+      card.kind = "memory"; card.memName = q.memName;
+      card.text = { de: q.de.replace(/\[Name\]/g, q.memName), en: q.en.replace(/\[Name\]/g, q.memName) };
+      if (H.local) card.local = true;
+    } else if (!H.local && (q.type === "role" || q.type === "person")) {
       const cid = cids[H.turn % Math.max(1, cids.length)]; H.turn++;
       card.kind = "mirror"; card.targetCid = cid;
       const nm = H.players[cid] ? H.players[cid].name : "?";
@@ -407,10 +452,26 @@
     return card;
   }
 
+  function finishMemVote() {
+    const c = H.card; if (!c || c.kind !== "memory" || c.voted) return;
+    const counts = c.revealList.map(() => 0);
+    Object.values(H.mvotes).forEach(i => counts[i]++);
+    const max = Math.max(0, ...counts);
+    c.counts = counts; c.voted = true;
+    c.top = max > 0 ? counts.map((n, i) => n === max ? i : -1).filter(i => i >= 0) : [];
+    c.topBy = c.top.map(i => (H.players[H.priv.list[i].cid] || {}).name || "?");
+    broadcast(); renderHost();
+  }
+
   function hostReveal() {
     if (!H.card) return;
     H.revealed = true;
-    if (H.card.kind === "mirror") {
+    if (H.card.kind === "memory") {
+      const list = shuffle(Object.keys(H.answers).filter(c => H.answers[c]).map(c => ({ t: H.answers[c], cid: c })));
+      H.priv = { list }; H.mvotes = {};
+      H.card.revealList = list.map(x => x.t);
+      if (list.length < 2) { H.card.voted = true; H.card.top = []; H.card.counts = list.map(() => 0); }
+    } else if (H.card.kind === "mirror") {
       const list = shuffle(Object.keys(H.answers).filter(c => H.answers[c]).map(c => ({ t: H.answers[c], cid: c })));
       H.priv = { list, ownIdx: list.findIndex(x => x.cid === H.card.targetCid) };
       H.card.revealList = list.map(x => x.t);
@@ -440,7 +501,7 @@
       phase: H.phase, idx: H.idx, total: H.deck.length,
       players: H.order.map(c => ({ cid: c, name: H.players[c].name, gen: H.players[c].gen, online: H.players[c].online })),
       card: H.card ? { ...H.card } : null,
-      answered: Object.keys(H.answers), revealed: H.revealed, deeper: H.deeper,
+      answered: Object.keys(H.answers), revealed: H.revealed, deeper: H.deeper, mvoted: Object.keys(H.mvotes || {}),
       review: H.phase === "end" ? H.review : null,
     };
   }
@@ -459,6 +520,8 @@
       const best = c.bestIdx >= 0 ? { t: c.revealList[c.bestIdx], by: c.bestName } : null;
       const others = c.revealList.filter((t, i) => i !== (H.priv ? H.priv.ownIdx : -1) && i !== c.bestIdx);
       H.log.push({ k: "mirror", q: c.text, who: c.targetName, own, best, others });
+    } else if (c.kind === "memory" && c.revealList && c.revealList.length) {
+      H.log.push({ k: "memory", q: c.text, who: c.memName, answers: c.revealList, top: c.top || [] });
     } else if (c.kind === "group" && c.revealList && c.revealList.length) {
       H.log.push({ k: "group", q: c.text, answers: c.revealList });
     } else if (c.kind === "poll" && c.counts) {
@@ -484,6 +547,9 @@
         else sec.append(el("p", { class: "hint" }, L.secretAnswer(it.who)));
         if (it.best) sec.append(el("p", null, el("strong", null, L.bestBy(it.best.by) + ": "), it.best.t));
         if (it.others.length) sec.append(el("ul", null, it.others.map(t => el("li", null, t))));
+      } else if (it.k === "memory") {
+        sec.append(el("h3", null, "🕯️ " + L.memReview(it.who) + ": " + (it.q[l] || it.q.de)),
+          el("ul", null, it.answers.map((t, i) => el("li", null, (it.top.includes(i) ? "✨ " : "") + t))));
       } else if (it.k === "group") {
         sec.append(el("h3", null, it.q[l] || it.q.de), el("ul", null, it.answers.map(t => el("li", null, t))));
       } else if (it.k === "poll") {
@@ -547,8 +613,24 @@
     const box = el("div", { class: "card" });
     box.append(el("div", { class: "row" },
       el("span", { class: "badge" }, L.questionOf(H.idx + 1, H.deck.length)),
-      c.kind === "poll" ? el("span", { class: "badge" }, L.poll) : el("span", { class: "badge" }, L.stage(c.stage))));
-    if (c.kind === "mirror" || (c.kind === "group" && !H.local)) {
+      c.kind === "poll" ? el("span", { class: "badge" }, L.poll) : el("span", { class: "badge" }, c.kind === "memory" ? L.memBadge : L.stage(c.stage))));
+    if (c.kind === "memory") {
+      box.append(el("div", { class: "who" }, L.memWho(c.memName)), el("p", { class: "question" }, c.text[tvLang]));
+      if (H.local) box.append(el("p", { class: "hint" }, L.memLocal(c.memName)));
+      else if (!H.revealed) box.append(el("p", { class: "hint" }, L.memTv(c.memName)),
+        el("p", { class: "hint" }, L.waitingFor(Object.keys(H.answers).length, onlineCids().length)), playerChips(false));
+      else {
+        box.append(el("ul", { class: "answers" }, (c.revealList || []).map((t, i) => {
+          const top = c.voted && (c.top || []).includes(i);
+          return el("li", { class: top ? "hl" : "" }, String.fromCharCode(65 + i) + ")  " + t,
+            c.voted && c.counts ? el("span", { class: "small" }, "   ♥ " + c.counts[i]) : null,
+            top ? el("div", { class: "tag best" }, L.memTop(c.memName, c.topBy[(c.top || []).indexOf(i)])) : null);
+        })));
+        if (!c.voted) box.append(el("p", { class: "hint" }, L.memVoteTv(c.memName)),
+          el("p", { class: "hint" }, L.waitingFor(Object.keys(H.mvotes).length, onlineCids().length)),
+          el("button", { class: "ghost", onclick: finishMemVote }, L.memShow));
+      }
+    } else if (c.kind === "mirror" || (c.kind === "group" && !H.local)) {
       box.append(el("div", { class: "who" }, c.kind === "mirror" ? L.mirrorWho(c.targetName) : L.everyone));
       box.append(el("p", { class: "question" }, c.text[tvLang]));
       if (!H.revealed) {
@@ -609,7 +691,7 @@
     }
     $app.append(box);
     const btns = el("div", { class: "row" });
-    const needsReveal = (H.local ? c.kind === "poll" : ["anon", "vote", "poll", "mirror", "group"].includes(c.kind)) && !H.revealed;
+    const needsReveal = (H.local ? c.kind === "poll" : ["anon", "vote", "poll", "mirror", "group", "memory"].includes(c.kind)) && !H.revealed;
     if (needsReveal) btns.append(el("button", { class: "big", onclick: hostReveal }, L.reveal));
     else btns.append(el("button", { class: "big", onclick: () => hostNext() }, L.next));
     $app.append(btns);
@@ -648,6 +730,15 @@
         el("button", { onclick: () => { const n = name.value.trim(); if (!n) return; const cid = uid(); H.players[cid] = { name: n.slice(0, 24), gen: sel.value, lang, online: true }; H.order.push(cid); renderHost(); } }, L.add)));
     }
     left.append(pl);
+    const mem = el("div", { class: "card" }, el("h2", null, L.memTitle), el("p", { class: "hint" }, L.memHint));
+    if (H.memorials.length) mem.append(el("div", { class: "players" }, H.memorials.map((n, i) => el("span", { class: "player" }, n + "  ",
+      el("button", { class: "ghost", style: "min-height:0;padding:2px 10px", onclick: () => { H.memorials.splice(i, 1); renderHost(); } }, "×")))));
+    if (H.memorials.length < 2) {
+      const mn = el("input", { type: "text", placeholder: L.memName, maxlength: "30" });
+      mem.append(el("div", { class: "row" }, el("div", { class: "grow" }, mn),
+        el("button", { class: "sec", onclick: () => { const n = mn.value.trim(); if (!n) return; H.memorials.push(n.slice(0, 30)); renderHost(); } }, L.add)));
+    }
+    left.append(mem);
     // Einstellungen
     const st = el("div", { class: "card" }, el("h2", null, L.settings), el("div", { class: "small" }, L.length));
     st.append(el("div", { class: "row" }, ["short", "medium", "long"].map(k =>
@@ -668,7 +759,7 @@
         const holder = el("div", { class: "qr" }); holder.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
         right.append(holder);
       }
-      right.append(el("p", { class: "small" }, L.orOpen), el("p", { class: "link" }, H.code ? joinUrl() : "…"), el("p", { class: "small" }, "v3 · " + (H.netOk ? "✓ " + "ABCD"[H.b] : "…")),
+      right.append(el("p", { class: "small" }, L.orOpen), el("p", { class: "link" }, H.code ? joinUrl() : "…"), el("p", { class: "small" }, "v4 · " + (H.netOk ? "✓ " + "ABCD"[H.b] : "…")),
         el("p", null, L.code + ": ", el("span", { class: "code" }, H.code || "…")));
       wrap.append(right);
     }
@@ -777,7 +868,7 @@
     const c = s.card; if (!c) return;
     const box = el("div", { class: "card stack" });
     box.append(el("div", { class: "row" }, el("span", { class: "badge" }, L.questionOf(s.idx + 1, s.total)),
-      el("span", { class: "badge" }, c.kind === "poll" ? L.poll : L.stage(c.stage))));
+      el("span", { class: "badge" }, c.kind === "poll" ? L.poll : c.kind === "memory" ? L.memBadge : L.stage(c.stage))));
     const nameOf = cid => (s.players.find(p => p.cid === cid) || {}).name || "?";
     const textBox = (hint, extraBtns) => {
       const ta = el("textarea", { maxlength: "200", placeholder: "…" }); ta.value = P.draft;
@@ -787,7 +878,23 @@
         ...extraBtns);
     };
     if (P.cardKey !== s.idx + ":" + c.id) { P.cardKey = s.idx + ":" + c.id; P.mine = null; P.draft = ""; }
-    if (c.kind === "mirror") {
+    if (c.kind === "memory") {
+      box.append(el("div", { class: "who" }, L.memWho(c.memName)), el("p", { class: "question" }, c.text[lang]));
+      const done = s.answered.includes(P.cid);
+      if (!s.revealed) {
+        if (done) box.append(el("p", null, "✓ " + L.sent), P.mine ? el("p", { class: "hint" }, L.yourAnswer + " " + P.mine) : null);
+        else textBox(L.memAnsHint(c.memName), [el("button", { class: "ghost", onclick: () => send({ t: "answer", v: null }) }, L.pass)]);
+      } else if (!c.voted) {
+        if ((s.mvoted || []).includes(P.cid)) box.append(el("p", null, L.voted));
+        else {
+          box.append(el("h2", null, L.memVoteTitle(c.memName)));
+          let ownSkipped = false;
+          (c.revealList || []).forEach((t, i) => { if (t === P.mine && !ownSkipped) { ownSkipped = true; return; } box.append(el("button", { class: "choice", onclick: () => send({ t: "mvote", v: i }) }, String.fromCharCode(65 + i) + ")  " + t)); });
+        }
+      } else {
+        box.append(el("ul", { class: "answers" }, (c.revealList || []).map((t, i) => el("li", { class: (c.top || []).includes(i) ? "hl" : "" }, ((c.top || []).includes(i) ? "✨ " : "") + t))));
+      }
+    } else if (c.kind === "mirror") {
       const me = c.targetCid === P.cid;
       box.append(el("div", { class: "who" }, me ? L.mirrorYou : L.mirrorWho(c.targetName)), el("p", { class: "question" }, c.text[lang]));
       const done = s.answered.includes(P.cid);
