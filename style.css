@@ -62,3 +62,12 @@ textarea{min-height:120px}
 .center{text-align:center}
 .small{font-size:.9rem;color:var(--grau)}
 @media (min-width:900px){ .split{display:grid;grid-template-columns:1fr 320px;gap:24px;align-items:start} }
+.answers li.hl{border:3px solid var(--rot,#7a1f2b);background:#fff8ef}
+.tag{font-size:1rem;font-weight:700;margin-top:6px;color:var(--rot,#7a1f2b)}
+.tv .tag{font-size:1.3rem}
+.tag.best{color:#1f5a3a}
+.review h3{margin:22px 0 6px;font-size:1.25rem}
+.review .ritem{border-top:1px solid var(--linie,#e5dccf);padding-top:6px}
+.review ul{margin:6px 0;padding-left:22px}
+.review li{margin:4px 0}
+@media print{.noprint,.top,.progress{display:none!important}body{background:#fff}.card{border:none;box-shadow:none}}

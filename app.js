@@ -45,6 +45,21 @@
       localVote: "Augen zu, Hand hoch für Ja.",
       peerErr: "Die Verbindung zum Spielserver klappt gerade nicht. Ihr könnt trotzdem ohne Handys spielen.",
       questionOf: (a, b) => `Frage ${a} von ${b}`, lang: "Sprache",
+      mirrorWho: n => `Alle antworten als ${n}`, mirrorYou: "Es geht um dich!",
+      mirrorHintOther: n => `Schreib, was ${n} wohl antworten würde.`,
+      mirrorHintSelf: "Schreib deine echte Antwort. Die anderen versuchen, dich zu treffen.",
+      mirrorTv: n => `Alle schreiben, was ${n} antworten würde. ${n} schreibt die echte Antwort.`,
+      groupHint: "Schreib deine Antwort. Sie erscheint ohne Namen.",
+      dictate: "Tipp deine Antwort, oder tipp auf der Handy-Tastatur auf das Mikrofon 🎤 und sprich.",
+      pass: "Passe", keepSecret: "Meine Antwort bleibt geheim",
+      yourAnswer: "Deine Antwort:",
+      pickTitle: "Welche Antwort kommt dir am nächsten?", pickNone: "Keine davon",
+      waitPick: n => `${n} wählt aus, welche Antwort am nächsten dran ist …`,
+      realAnswer: n => `✓ Echte Antwort von ${n}`, secretAnswer: n => `${n} behält die echte Antwort für sich.`,
+      bestBy: n => `✨ Am nächsten dran: ${n}`, noBest: "Diesmal hat niemand ins Schwarze getroffen. Macht nichts!",
+      reviewTitle: "Unser Familien-Rückblick", reviewPrint: "Drucken oder als PDF speichern", reviewSave: "Als Datei speichern",
+      reviewLast: "Letzten Rückblick ansehen", reviewEmpty: "Noch keine Antworten gesammelt.", back: "Zurück",
+      reviewWishes: "Eure Wünsche fürs neue Jahr", reviewPoll: "Umfrage",
     },
     en: {
       title: "Family Mirror", tagline: "The game where everyone steps into someone else's shoes.",
@@ -85,6 +100,21 @@
       localVote: "Eyes closed, hands up for yes.",
       peerErr: "The connection to the game server isn't working right now. You can still play without phones.",
       questionOf: (a, b) => `Question ${a} of ${b}`, lang: "Language",
+      mirrorWho: n => `Everyone answers as ${n}`, mirrorYou: "It's about you!",
+      mirrorHintOther: n => `Write what ${n} would probably answer.`,
+      mirrorHintSelf: "Write your real answer. The others will try to match you.",
+      mirrorTv: n => `Everyone writes what ${n} would answer. ${n} writes the real answer.`,
+      groupHint: "Write your answer. It will appear without your name.",
+      dictate: "Type your answer, or tap the microphone 🎤 on your phone keyboard and speak.",
+      pass: "Pass", keepSecret: "Keep my answer secret",
+      yourAnswer: "Your answer:",
+      pickTitle: "Which answer comes closest?", pickNone: "None of them",
+      waitPick: n => `${n} is choosing the closest answer …`,
+      realAnswer: n => `✓ ${n}'s real answer`, secretAnswer: n => `${n} is keeping the real answer secret.`,
+      bestBy: n => `✨ Closest: ${n}`, noBest: "Nobody hit the mark this time. No problem!",
+      reviewTitle: "Our family review", reviewPrint: "Print or save as PDF", reviewSave: "Save as file",
+      reviewLast: "View last review", reviewEmpty: "No answers collected yet.", back: "Back",
+      reviewWishes: "Your wishes for the new year", reviewPoll: "Poll",
     },
   };
   const GENS = ["kind", "eltern", "grosseltern"];
@@ -118,7 +148,7 @@
       const r = T[lang].roleShort[roleKey];
       t = t.replace(/^\[(Rolle|Role|role)\]/, cap(r)).replace(/\[(Rolle|Role|role)\]/g, r);
     }
-    if (personName) t = t.replace(/\[(Person|person)\]/g, personName);
+    if (personName) t = t.replace(/\[(Person|person|Rolle|Role|role)\]/g, personName);
     return t;
   }
 
@@ -178,6 +208,8 @@
     phase: "lobby",         // lobby | card | consent | consentResult | end
     deck: [], idx: 0, turn: 0, card: null, deeper: null,
     answers: {}, revealed: false,
+    priv: null,             // geheime Zuordnung Antwort -> Spieler (wird nie verschickt)
+    log: [],                // für den Rückblick
   };
 
   function startHost(local) {
@@ -244,13 +276,24 @@
       const k = H.card.kind;
       let v = msg.v;
       if (k === "anon") v = String(v || "").trim().slice(0, 200);
+      else if (k === "mirror" || k === "group") v = v === null ? null : (String(v || "").trim().slice(0, 200) || null);
       else if (k === "vote") v = v === "yes" ? "yes" : "no";
       else if (k === "poll") { v = Number(v); if (!(v >= 0 && v < 4)) return; }
       else return;
       if (k === "anon" && !v) return;
       H.answers[cid] = v;
       broadcast(); renderHost();
+      if (["mirror", "group", "anon", "poll", "vote"].includes(k) && onlineCids().every(c => c in H.answers)) setTimeout(() => { if (H.card && !H.revealed && H.card.kind === k) hostReveal(); }, 900);
       return;
+    }
+    if (msg.t === "pick" && H.card && H.card.kind === "mirror" && H.revealed && H.card.targetCid === cid && H.card.picked == null) {
+      const i = Number(msg.v);
+      H.card.picked = true;
+      H.card.ownIdx = H.priv.ownIdx;
+      if (i >= 0 && i < H.priv.list.length && i !== H.priv.ownIdx) {
+        H.card.bestIdx = i; const a = H.players[H.priv.list[i].cid]; H.card.bestName = a ? a.name : "?";
+      } else H.card.bestIdx = -1;
+      broadcast(); renderHost(); return;
     }
     if (msg.t === "consent" && H.phase === "consent") {
       H.answers[cid] = msg.v === "yes" ? "yes" : "no";
@@ -259,7 +302,7 @@
       return;
     }
     if (msg.t === "next") { if (canPlayerAdvance(cid)) hostNext(); return; }
-    if (msg.t === "joker") { if (H.card && H.card.activeCid === cid) hostNext(true); return; }
+    if (msg.t === "joker") { if (H.card && (H.card.activeCid === cid || (H.card.kind === "mirror" && H.card.targetCid === cid && !H.revealed))) hostNext(true); return; }
   }
 
   function canPlayerAdvance(cid) {
@@ -267,6 +310,7 @@
     const k = H.card.kind;
     if (k === "role") return H.card.activeCid === cid;
     if (k === "person") return H.card.targetCid === cid;
+    if (k === "mirror") return H.card.targetCid === cid && H.card.picked;
     return false;
   }
 
@@ -307,14 +351,15 @@
   }
 
   function hostStart() {
-    H.deck = buildDeck(); H.idx = -1; H.turn = 0; H.deeper = null;
+    H.deck = buildDeck(); H.idx = -1; H.turn = 0; H.deeper = null; H.log = []; H.review = null;
     hostNext();
   }
 
   function hostNext(joker) {
+    if (H.phase === "card" && H.card && !joker) logCard();
     if (H.phase === "consentResult") H.phase = "card";
     H.idx++;
-    if (H.idx >= H.deck.length) { H.phase = "end"; H.card = null; broadcast(); renderHost(); return; }
+    if (H.idx >= H.deck.length) { H.phase = "end"; H.card = null; finishReview(); broadcast(); renderHost(); return; }
     const q = H.deck[H.idx];
     if (q.stage === 3 && !q.closing && H.deeper === null && H.order.length) {
       H.phase = "consent"; H.answers = {}; H.card = null; H.idx--;
@@ -337,7 +382,13 @@
   function makeCard(q) {
     const cids = onlineCids();
     const card = { id: q.id, kind: q.type, stage: q.stage, closing: !!q.closing, text: { de: q.de, en: q.en } };
-    if (q.type === "role") {
+    if (!H.local && (q.type === "role" || q.type === "person")) {
+      const cid = cids[H.turn % Math.max(1, cids.length)]; H.turn++;
+      card.kind = "mirror"; card.targetCid = cid;
+      const nm = H.players[cid] ? H.players[cid].name : "?";
+      card.targetName = nm;
+      card.text = { de: fill(q.de, "de", null, nm), en: fill(q.en, "en", null, nm) };
+    } else if (q.type === "role") {
       const cid = cids[H.turn % Math.max(1, cids.length)]; H.turn++;
       const own = H.players[cid] ? H.players[cid].gen : null;
       const presentOther = GENS.filter(g => g !== own);
@@ -359,7 +410,14 @@
   function hostReveal() {
     if (!H.card) return;
     H.revealed = true;
-    if (H.card.kind === "anon") {
+    if (H.card.kind === "mirror") {
+      const list = shuffle(Object.keys(H.answers).filter(c => H.answers[c]).map(c => ({ t: H.answers[c], cid: c })));
+      H.priv = { list, ownIdx: list.findIndex(x => x.cid === H.card.targetCid) };
+      H.card.revealList = list.map(x => x.t);
+      H.card.secret = H.priv.ownIdx < 0;
+    } else if (H.card.kind === "group") {
+      H.card.revealList = shuffle(Object.values(H.answers).filter(Boolean));
+    } else if (H.card.kind === "anon") {
       const real = Object.values(H.answers);
       let list = real.map(v => ({ v }));
       if (H.card.decoys) {
@@ -383,6 +441,7 @@
       players: H.order.map(c => ({ cid: c, name: H.players[c].name, gen: H.players[c].gen, online: H.players[c].online })),
       card: H.card ? { ...H.card } : null,
       answered: Object.keys(H.answers), revealed: H.revealed, deeper: H.deeper,
+      review: H.phase === "end" ? H.review : null,
     };
   }
   function sendState(cid) {
@@ -391,6 +450,62 @@
     H.net.enc(msg).then(buf => { try { H.client.publish(H.net.topic + "/c/" + cid, buf, { qos: 1 }); } catch (e) { } });
   }
   function broadcast() { for (const cid of H.order) if (H.players[cid] && H.players[cid].online) sendState(cid); }
+
+  function logCard() {
+    const c = H.card, tl = lang;
+    if (!c) return;
+    if (c.kind === "mirror" && c.revealList) {
+      const own = H.priv && H.priv.ownIdx >= 0 ? c.revealList[H.priv.ownIdx] : null;
+      const best = c.bestIdx >= 0 ? { t: c.revealList[c.bestIdx], by: c.bestName } : null;
+      const others = c.revealList.filter((t, i) => i !== (H.priv ? H.priv.ownIdx : -1) && i !== c.bestIdx);
+      H.log.push({ k: "mirror", q: c.text, who: c.targetName, own, best, others });
+    } else if (c.kind === "group" && c.revealList && c.revealList.length) {
+      H.log.push({ k: "group", q: c.text, answers: c.revealList });
+    } else if (c.kind === "poll" && c.counts) {
+      H.log.push({ k: "poll", q: c.text, opts: c.opts, counts: c.counts });
+    } else if (c.kind === "anon" && c.closing && c.revealList) {
+      H.log.push({ k: "wishes", answers: c.revealList });
+    }
+  }
+  function finishReview() {
+    const d = new Date();
+    H.review = { date: d.toLocaleDateString(lang === "de" ? "de-DE" : "en-GB", { day: "numeric", month: "long", year: "numeric" }),
+      players: H.order.map(c => H.players[c].name), items: H.log };
+    if (H.log.length) store("fs_last_review", H.review);
+  }
+  function reviewView(r, L, l) {
+    const box = el("div", { class: "card review" }, el("h1", null, "🎄 " + L.reviewTitle), el("p", { class: "sub" }, r.date + " · " + r.players.join(", ")));
+    if (!r.items.length) box.append(el("p", null, L.reviewEmpty));
+    for (const it of r.items) {
+      const sec = el("div", { class: "ritem" });
+      if (it.k === "mirror") {
+        sec.append(el("h3", null, it.q[l] || it.q.de));
+        if (it.own) sec.append(el("p", null, el("strong", null, L.realAnswer(it.who) + ": "), it.own));
+        else sec.append(el("p", { class: "hint" }, L.secretAnswer(it.who)));
+        if (it.best) sec.append(el("p", null, el("strong", null, L.bestBy(it.best.by) + ": "), it.best.t));
+        if (it.others.length) sec.append(el("ul", null, it.others.map(t => el("li", null, t))));
+      } else if (it.k === "group") {
+        sec.append(el("h3", null, it.q[l] || it.q.de), el("ul", null, it.answers.map(t => el("li", null, t))));
+      } else if (it.k === "poll") {
+        sec.append(el("h3", null, L.reviewPoll + ": " + (it.q[l] || it.q.de)),
+          el("ul", null, it.opts[l].map((o, i) => el("li", null, o + ": " + (it.counts[i] || 0)))));
+      } else if (it.k === "wishes") {
+        sec.append(el("h3", null, L.reviewWishes), el("ul", null, it.answers.map(t => el("li", null, t))));
+      }
+      box.append(sec);
+    }
+    const save = () => {
+      const html = "<!DOCTYPE html><meta charset='utf-8'><title>" + L.reviewTitle + "</title><style>body{font-family:sans-serif;max-width:760px;margin:30px auto;line-height:1.5;padding:0 16px}h3{margin-top:26px}</style>" + box.outerHTML;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      a.download = "Familien-Rueckblick-" + new Date().toISOString().slice(0, 10) + ".html";
+      document.body.append(a); a.click(); a.remove();
+    };
+    const btns = el("div", { class: "row noprint" },
+      el("button", { onclick: () => window.print() }, L.reviewPrint),
+      el("button", { class: "sec", onclick: save }, L.reviewSave));
+    return [box, btns];
+  }
 
   function renderHost() {
     const tvLang = lang;
@@ -403,8 +518,9 @@
 
     if (H.phase === "lobby") return renderLobby(L);
     if (H.phase === "end") {
-      $app.append(el("div", { class: "card center" }, el("h1", null, L.end), el("p", { class: "question" }, L.endHint),
+      $app.append(el("div", { class: "card center noprint" }, el("h1", null, L.end), el("p", { class: "question" }, L.endHint),
         el("button", { onclick: () => { H.phase = "lobby"; H.card = null; broadcast(); renderHost(); } }, L.again)));
+      if (H.review && H.review.items.length) $app.append(...reviewView(H.review, L, tvLang));
       return;
     }
     const prog = el("div", { class: "progress" }, el("div", { style: `width:${Math.round(100 * Math.max(0, H.idx + 1) / Math.max(1, H.deck.length))}%` }));
@@ -432,7 +548,31 @@
     box.append(el("div", { class: "row" },
       el("span", { class: "badge" }, L.questionOf(H.idx + 1, H.deck.length)),
       c.kind === "poll" ? el("span", { class: "badge" }, L.poll) : el("span", { class: "badge" }, L.stage(c.stage))));
-    if (c.kind === "role") {
+    if (c.kind === "mirror" || (c.kind === "group" && !H.local)) {
+      box.append(el("div", { class: "who" }, c.kind === "mirror" ? L.mirrorWho(c.targetName) : L.everyone));
+      box.append(el("p", { class: "question" }, c.text[tvLang]));
+      if (!H.revealed) {
+        box.append(el("p", { class: "hint" }, c.kind === "mirror" ? L.mirrorTv(c.targetName) : L.groupHint),
+          el("p", { class: "hint" }, L.waitingFor(Object.keys(H.answers).length, onlineCids().length)), playerChips(false));
+      } else {
+        const list = c.revealList || [];
+        box.append(el("ul", { class: "answers" }, list.map((t, i) => {
+          const tags = [];
+          if (c.kind === "mirror" && c.picked) {
+            if (i === c.ownIdx) tags.push(el("div", { class: "tag own" }, L.realAnswer(c.targetName)));
+            if (i === c.bestIdx) tags.push(el("div", { class: "tag best" }, L.bestBy(c.bestName)));
+          }
+          return el("li", { class: c.picked && (i === c.ownIdx || i === c.bestIdx) ? "hl" : "" }, String.fromCharCode(65 + i) + ")  " + t, ...tags);
+        })));
+        if (c.kind === "mirror") {
+          if (!c.picked) box.append(el("p", { class: "hint" }, L.waitPick(c.targetName)));
+          else {
+            if (c.secret) box.append(el("p", { class: "hint" }, L.secretAnswer(c.targetName)));
+            if (c.bestIdx < 0) box.append(el("p", { class: "hint" }, L.noBest));
+          }
+        }
+      }
+    } else if (c.kind === "role") {
       const p = H.players[c.activeCid];
       box.append(el("div", { class: "who" }, L.speaksAs(p ? p.name : "?", L.roleShort[c.roleKey])));
       box.append(el("p", { class: "question" }, c.text[tvLang]));
@@ -469,7 +609,7 @@
     }
     $app.append(box);
     const btns = el("div", { class: "row" });
-    const needsReveal = (H.local ? c.kind === "poll" : ["anon", "vote", "poll"].includes(c.kind)) && !H.revealed;
+    const needsReveal = (H.local ? c.kind === "poll" : ["anon", "vote", "poll", "mirror", "group"].includes(c.kind)) && !H.revealed;
     if (needsReveal) btns.append(el("button", { class: "big", onclick: hostReveal }, L.reveal));
     else btns.append(el("button", { class: "big", onclick: () => hostNext() }, L.next));
     $app.append(btns);
@@ -528,7 +668,7 @@
         const holder = el("div", { class: "qr" }); holder.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
         right.append(holder);
       }
-      right.append(el("p", { class: "small" }, L.orOpen), el("p", { class: "link" }, H.code ? joinUrl() : "…"), el("p", { class: "small" }, "v2 · " + (H.netOk ? "✓ " + "ABCD"[H.b] : "…")),
+      right.append(el("p", { class: "small" }, L.orOpen), el("p", { class: "link" }, H.code ? joinUrl() : "…"), el("p", { class: "small" }, "v3 · " + (H.netOk ? "✓ " + "ABCD"[H.b] : "…")),
         el("p", null, L.code + ": ", el("span", { class: "code" }, H.code || "…")));
       wrap.append(right);
     }
@@ -619,7 +759,11 @@
         s ? el("div", { class: "players" }, s.players.map(p => el("span", { class: "player" }, p.name))) : null));
       return;
     }
-    if (s.phase === "end") { $app.append(el("div", { class: "card center" }, el("h1", null, L.end), el("p", null, L.endHint))); return; }
+    if (s.phase === "end") {
+      $app.append(el("div", { class: "card center noprint" }, el("h1", null, L.end), el("p", null, L.endHint)));
+      if (s.review && s.review.items.length) $app.append(...reviewView(s.review, L, lang));
+      return;
+    }
     if (s.phase === "consent") {
       const mine = s.answered.includes(P.cid);
       const box = el("div", { class: "card stack" }, el("p", { class: "question" }, L.consentQ), el("p", { class: "hint" }, L.consentHint));
@@ -635,7 +779,43 @@
     box.append(el("div", { class: "row" }, el("span", { class: "badge" }, L.questionOf(s.idx + 1, s.total)),
       el("span", { class: "badge" }, c.kind === "poll" ? L.poll : L.stage(c.stage))));
     const nameOf = cid => (s.players.find(p => p.cid === cid) || {}).name || "?";
-    if (c.kind === "role") {
+    const textBox = (hint, extraBtns) => {
+      const ta = el("textarea", { maxlength: "200", placeholder: "…" }); ta.value = P.draft;
+      ta.addEventListener("input", () => { P.draft = ta.value; });
+      box.append(el("p", { class: "hint" }, hint), ta, el("p", { class: "small" }, L.dictate),
+        el("button", { class: "big", onclick: () => { const v = ta.value.trim(); if (!v) { ta.focus(); return; } send({ t: "answer", v }); P.mine = v; P.draft = ""; } }, L.send),
+        ...extraBtns);
+    };
+    if (P.cardKey !== s.idx + ":" + c.id) { P.cardKey = s.idx + ":" + c.id; P.mine = null; P.draft = ""; }
+    if (c.kind === "mirror") {
+      const me = c.targetCid === P.cid;
+      box.append(el("div", { class: "who" }, me ? L.mirrorYou : L.mirrorWho(c.targetName)), el("p", { class: "question" }, c.text[lang]));
+      const done = s.answered.includes(P.cid);
+      if (!s.revealed) {
+        if (done) box.append(el("p", null, "✓ " + L.sent), P.mine ? el("p", { class: "hint" }, L.yourAnswer + " " + P.mine) : null);
+        else if (me) textBox(L.mirrorHintSelf, [
+          el("button", { class: "ghost", onclick: () => send({ t: "answer", v: null }) }, L.keepSecret),
+          el("button", { class: "ghost", onclick: () => send({ t: "joker" }) }, L.joker)]);
+        else textBox(L.mirrorHintOther(c.targetName), [el("button", { class: "ghost", onclick: () => send({ t: "answer", v: null }) }, L.pass)]);
+      } else if (!c.picked) {
+        if (me) {
+          box.append(el("h2", null, L.pickTitle));
+          (c.revealList || []).forEach((t, i) => { if (t !== P.mine) box.append(el("button", { class: "choice", onclick: () => send({ t: "pick", v: i }) }, String.fromCharCode(65 + i) + ")  " + t)); });
+          box.append(el("button", { class: "ghost", onclick: () => send({ t: "pick", v: -1 }) }, L.pickNone));
+        } else box.append(el("p", { class: "hint" }, L.waitPick(c.targetName)));
+      } else {
+        if (c.ownIdx >= 0) box.append(el("p", null, el("strong", null, L.realAnswer(c.targetName) + ": "), c.revealList[c.ownIdx]));
+        else box.append(el("p", { class: "hint" }, L.secretAnswer(c.targetName)));
+        box.append(el("p", null, c.bestIdx >= 0 ? el("span", null, el("strong", null, L.bestBy(c.bestName) + ": "), c.revealList[c.bestIdx]) : L.noBest));
+        if (me) box.append(el("button", { class: "big gruen", onclick: () => send({ t: "next" }) }, L.next));
+      }
+    } else if (c.kind === "group" && !c.local) {
+      box.append(el("div", { class: "who" }, L.everyone), el("p", { class: "question" }, c.text[lang]));
+      const done = s.answered.includes(P.cid);
+      if (s.revealed) box.append(el("ul", { class: "answers" }, (c.revealList || []).map(a => el("li", null, a))));
+      else if (done) box.append(el("p", null, "✓ " + L.sent), P.mine ? el("p", { class: "hint" }, L.yourAnswer + " " + P.mine) : null);
+      else textBox(L.groupHint, [el("button", { class: "ghost", onclick: () => send({ t: "answer", v: null }) }, L.pass)]);
+    } else if (c.kind === "role") {
       const mine = c.activeCid === P.cid;
       box.append(el("div", { class: "who" }, mine ? L.youSpeakAs(L.roleShort[c.roleKey]) : L.speaksAs(nameOf(c.activeCid), L.roleShort[c.roleKey])));
       box.append(el("p", { class: "question" }, c.text[lang]));
@@ -660,10 +840,7 @@
       } else if (done) {
         box.append(el("p", null, "✓ " + L.sent));
       } else if (c.kind === "anon") {
-        const ta = el("textarea", { maxlength: "200" }); ta.value = P.draft;
-        ta.addEventListener("input", () => { P.draft = ta.value; });
-        box.append(el("p", { class: "hint" }, L.anonHint), ta,
-          el("button", { class: "big", onclick: () => { const v = ta.value.trim(); if (!v) return; send({ t: "answer", v }); P.draft = ""; } }, L.send));
+        textBox(L.anonHint, []);
       } else if (c.kind === "vote") {
         box.append(el("p", { class: "hint" }, L.voteHint),
           el("button", { class: "big gruen", onclick: () => send({ t: "answer", v: "yes" }) }, L.yes),
@@ -686,6 +863,10 @@
         el("h1", null, "🎄 " + L.title), el("p", { class: "sub" }, L.tagline),
         el("button", { class: "big", onclick: () => startHost(false) }, L.startHost), el("p", { class: "hint" }, L.startHostHint),
         el("button", { class: "big sec", onclick: () => startHost(true) }, L.startLocal), el("p", { class: "hint" }, L.startLocalHint)));
+    const last = store("fs_last_review");
+    if (last && last.items && last.items.length) $app.append(el("div", { class: "row center" }, el("button", { class: "ghost", onclick: () => {
+      $app.replaceChildren(el("div", { class: "top noprint" }, el("button", { class: "ghost", onclick: renderStart }, "← " + L.back), el("div")), ...reviewView(last, L, lang));
+    } }, L.reviewLast)));
   }
 
   if (roomParam) startPlayer(); else renderStart();
