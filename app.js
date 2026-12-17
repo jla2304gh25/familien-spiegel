@@ -128,7 +128,7 @@
   // ---- Netzwerk: verschlüsselte Nachrichten über einen öffentlichen MQTT-Vermittler ----
   // Nur für Tests: eigener Vermittler auf localhost (?mb=ws://localhost:1884)
   const testBroker = /^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/.test(params.get("mb") || "") ? params.get("mb") : "";
-  const BROKERS = testBroker ? [testBroker] : ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081"];
+  const BROKERS = testBroker ? [testBroker] : ["wss://public.cloud.shiftr.io", "wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081"];
   const keyParam = (params.get("k") || "").replace(/[^a-z0-9]/g, "");
   const brokerParam = Math.min(BROKERS.length - 1, Math.max(0, Number(params.get("b")) || 0));
   const te = new TextEncoder(), td = new TextDecoder();
@@ -155,7 +155,8 @@
     };
   }
   function brokerConnect(url) {
-    return mqtt.connect(url, { clientId: "fs26_" + uid() + uid(), clean: true, reconnectPeriod: 2500, connectTimeout: 8000, keepalive: 30 });
+    const auth = /shiftr\.io/.test(url) ? { username: "public", password: "public" } : {};
+    return mqtt.connect(url, { ...auth, clientId: "fs26_" + uid() + uid(), clean: true, reconnectPeriod: 2500, connectTimeout: 8000, keepalive: 30 });
   }
 
   function langSwitch(onChange) {
@@ -527,7 +528,7 @@
         const holder = el("div", { class: "qr" }); holder.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
         right.append(holder);
       }
-      right.append(el("p", { class: "small" }, L.orOpen), el("p", { class: "link" }, H.code ? joinUrl() : "…"),
+      right.append(el("p", { class: "small" }, L.orOpen), el("p", { class: "link" }, H.code ? joinUrl() : "…"), el("p", { class: "small" }, "v2 · " + (H.netOk ? "✓ " + "ABCD"[H.b] : "…")),
         el("p", null, L.code + ": ", el("span", { class: "code" }, H.code || "…")));
       wrap.append(right);
     }
@@ -570,6 +571,13 @@
       if ((P.status === "connecting" || P.status === "lost") && Date.now() - P.since > 20000) { P.status = "notfound"; renderPlayer(); }
     }, 4000);
   }
+  function diagCode() {
+    if (!keyParam) return "A (alter QR-Code)";
+    if (typeof mqtt === "undefined") return "B";
+    if (!window.crypto || !crypto.subtle) return "C";
+    if (!P.client || !P.client.connected) return "D" + brokerParam + " (Vermittler nicht erreichbar)";
+    return "E" + brokerParam + " (Bildschirm antwortet nicht)";
+  }
   function send(m) {
     if (!P.client || !P.net || !P.client.connected) return;
     P.net.enc({ ...m, cid: P.cid }).then(buf => { try { P.client.publish(P.net.topic + "/h", buf, { qos: 1 }); } catch (e) { } });
@@ -602,7 +610,7 @@
       $app.append(box); return;
     }
     if (P.status === "connecting") { $app.append(el("div", { class: "card center" }, el("p", null, L.connecting))); return; }
-    if (P.status === "notfound") { $app.append(el("div", { class: "card center" }, el("p", null, L.notFound), el("button", { onclick: () => { P.since = Date.now(); P.status = "connecting"; renderPlayer(); if (P.client) { hello(); } else connectPlayer(); } }, "↻"))); return; }
+    if (P.status === "notfound") { $app.append(el("div", { class: "card center" }, el("p", null, L.notFound), el("p", { class: "small" }, "Info: " + diagCode()), el("button", { onclick: () => { P.since = Date.now(); P.status = "connecting"; renderPlayer(); if (P.client) { hello(); } else connectPlayer(); } }, "↻"))); return; }
     if (P.status === "lost") { $app.append(el("div", { class: "card center" }, el("p", null, L.lost))); }
 
     const s = P.state;
